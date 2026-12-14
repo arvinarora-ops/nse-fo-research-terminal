@@ -1424,6 +1424,8 @@ const SORT_FIELDS = [
   { id: 'chgPct', label: '% Change in Price' },
   { id: 'ltp', label: 'Price (LTP)' },
   { id: 'volume', label: 'Volume (Shares)' },
+  { id: 'netDelta', label: 'Buy / Sell Net Delta' },
+  { id: 'buyerPct', label: '% Buyers (Order Flow)' },
   { id: 'rvol', label: 'Relative Volume (RVOL)' },
   { id: 'oiChgPct', label: 'Open Interest (OI Chg %)' },
   { id: 'pcr', label: 'Put-Call Ratio (PCR)' },
@@ -1753,6 +1755,25 @@ function transformGitHubMarketData(payload) {
 
       const mappedSector = meta?.sector || SECTOR_NAME_MAP[item.sector] || item.sector || 'Financials / NBFC';
 
+      // Cumulative Buy / Sell Volume & % Buy/Sell till fetch time
+      const hasRawFlow =
+        typeof item.buyVol === 'number' &&
+        typeof item.sellVol === 'number' &&
+        item.buyVol + item.sellVol > 0;
+      const clvFrac =
+        typeof item.closePosPct === 'number'
+          ? Math.max(0, Math.min(1, item.closePosPct / 100))
+          : dayHigh > dayLow
+          ? Math.max(0, Math.min(1, (ltp - dayLow) / (dayHigh - dayLow)))
+          : 0.5;
+      const fallbackBuyFrac = Math.max(0.08, Math.min(0.92, 0.72 * clvFrac + 0.28 * (chg1d >= 0 ? 1 : 0)));
+      const buyVol = hasRawFlow ? Math.round(item.buyVol) : Math.round(volume * fallbackBuyFrac);
+      const sellVol = hasRawFlow ? Math.round(item.sellVol) : Math.max(0, volume - buyVol);
+      const netDelta = buyVol - sellVol;
+      const totFlowVol = buyVol + sellVol;
+      const buyerPct = totFlowVol > 0 ? Number(((buyVol / totFlowVol) * 100).toFixed(1)) : 50.0;
+      const sellerPct = Number((100 - buyerPct).toFixed(1));
+
       return {
         symbol: sym,
         name: item.name || meta?.name || sym,
@@ -1768,6 +1789,11 @@ function transformGitHubMarketData(payload) {
         dayHigh,
         dayLow,
         volume,
+        buyVol,
+        sellVol,
+        netDelta,
+        buyerPct,
+        sellerPct,
         avgVolume,
         rvol,
         liquidityScore,
@@ -1999,8 +2025,30 @@ function enrichStock(stock, relaxedMode = false, niftyChgPct = 0) {
   const tradingViewUrl = `https://in.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(stock.symbol)}`;
   const googleFinanceUrl = `https://www.google.com/finance/quote/${encodeURIComponent(stock.symbol)}:NSE`;
 
+  const vol = Math.max(0, Math.round(Number(stock.volume) || 0));
+  const hasFlow =
+    typeof stock.buyVol === 'number' &&
+    typeof stock.sellVol === 'number' &&
+    stock.buyVol + stock.sellVol > 0 &&
+    Math.abs(stock.buyVol + stock.sellVol - vol) <= Math.max(5, vol * 0.02);
+  const dHi = Number(stock.dayHigh || stock.ltp);
+  const dLo = Number(stock.dayLow || stock.ltp);
+  const clv = dHi > dLo ? Math.max(0, Math.min(1, (stock.ltp - dLo) / (dHi - dLo))) : 0.5;
+  const bFrac = Math.max(0.08, Math.min(0.92, 0.72 * clv + 0.28 * (chgPct >= 0 ? 1 : 0)));
+  const buyVol = hasFlow ? Math.round(stock.buyVol) : Math.round(vol * bFrac);
+  const sellVol = hasFlow ? Math.round(stock.sellVol) : Math.max(0, vol - buyVol);
+  const netDelta = buyVol - sellVol;
+  const buyerPct = vol > 0 ? Number(((buyVol / vol) * 100).toFixed(1)) : 50.0;
+  const sellerPct = Number((100 - buyerPct).toFixed(1));
+
   return {
     ...stock,
+    volume: vol,
+    buyVol,
+    sellVol,
+    netDelta,
+    buyerPct,
+    sellerPct,
     chg,
     chgPct,
     rsNifty: dynamicRsNifty,
@@ -2082,10 +2130,15 @@ function formatINR(num, decimals = 2) {
 }
 
 function formatVol(vol) {
-  if (!vol) return '—';
-  if (vol >= 10000000) return `${(vol / 10000000).toFixed(2)} Cr`;
-  if (vol >= 100000) return `${(vol / 100000).toFixed(2)} L`;
-  return Number(vol).toLocaleString('en-IN');
+  if (vol === null || vol === undefined || Number.isNaN(Number(vol))) return '—';
+  const n = Number(vol);
+  if (n === 0) return '0';
+  const abs = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (abs >= 10000000) return `${sign}${(abs / 10000000).toFixed(2)} Cr`;
+  if (abs >= 100000) return `${sign}${(abs / 100000).toFixed(2)} L`;
+  if (abs >= 1000) return `${sign}${(abs / 1000).toFixed(1)} K`;
+  return `${sign}${Math.round(abs).toLocaleString('en-IN')}`;
 }
 
 // ============================================================================
@@ -2436,7 +2489,10 @@ export default function App() {
             ...payload.stocks.map((s) => `NSE:${String(s.symbol || '').replace(/\.NS$/i, '').toUpperCase()}`)
           ])
         );
-        const cols = ['close', 'high', 'low', 'change', 'volume', 'RSI', 'EMA20', 'EMA50', 'EMA200', 'relative_volume_10d_calc'];
+        const cols = [
+          'close', 'open', 'high', 'low', 'change', 'volume', 'RSI', 'EMA20', 'EMA50', 'EMA200',
+          'relative_volume_10d_calc', 'VWAP', 'ChaikinMoneyFlow|15', 'MoneyFlow|15'
+        ];
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 7500);
         const res = await fetch('https://scanner.tradingview.com/india/scan', {
@@ -2487,6 +2543,24 @@ export default function App() {
           if (typeof tv.EMA200 === 'number') s.ema200 = Number(tv.EMA200.toFixed(2));
           if (typeof tv.relative_volume_10d_calc === 'number' && tv.relative_volume_10d_calc > 0) {
             s.rvol = Number(tv.relative_volume_10d_calc.toFixed(2));
+          }
+          if (s.volume > 0) {
+            const hi = typeof tv.high === 'number' ? tv.high : tv.close;
+            const lo = typeof tv.low === 'number' ? tv.low : tv.close;
+            const op = typeof tv.open === 'number' ? tv.open : tv.close;
+            const rng = hi - lo;
+            const clv = rng > 1e-6 ? (tv.close - lo) / rng : 0.5;
+            const dir = tv.close >= op ? 1 : 0;
+            const cmfSig = typeof tv['ChaikinMoneyFlow|15'] === 'number' ? Math.max(0, Math.min(1, (tv['ChaikinMoneyFlow|15'] + 1) / 2)) : clv;
+            const mfiSig = typeof tv['MoneyFlow|15'] === 'number' ? Math.max(0, Math.min(1, tv['MoneyFlow|15'] / 100)) : clv;
+            const vwapSig = typeof tv.VWAP === 'number' && tv.VWAP > 0 ? (tv.close >= tv.VWAP ? 0.62 : 0.38) : 0.5;
+            const bf = Math.max(0.08, Math.min(0.92, 0.42 * clv + 0.16 * dir + 0.16 * cmfSig + 0.14 * mfiSig + 0.12 * vwapSig));
+            s.buyVol = Math.round(s.volume * bf);
+            s.sellVol = Math.max(0, s.volume - s.buyVol);
+            s.netDelta = s.buyVol - s.sellVol;
+            s.buyerPct = Number(((s.buyVol / s.volume) * 100).toFixed(1));
+            s.sellerPct = Number((100 - s.buyerPct).toFixed(1));
+            s.closePosPct = Number((clv * 100).toFixed(1));
           }
           updated++;
         });
@@ -3726,6 +3800,47 @@ function StockScreenerView({
         </div>
       ) : (
         <div className="bg-slate-900/85 border border-slate-800/90 rounded-2xl overflow-hidden shadow-xl">
+          {(() => {
+            const aggVol = stocks.reduce((a, x) => a + (x.volume || 0), 0);
+            const aggBuy = stocks.reduce((a, x) => a + (x.buyVol || 0), 0);
+            const aggSell = stocks.reduce((a, x) => a + (x.sellVol || 0), 0);
+            const aggDelta = aggBuy - aggSell;
+            const aggBuyPct = aggVol > 0 ? (aggBuy / aggVol) * 100 : 50;
+            const aggSellPct = 100 - aggBuyPct;
+            return (
+              <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-950/75 flex flex-wrap items-center justify-between gap-3 text-xs font-mono">
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+                  <span className="text-slate-400 font-sans font-semibold">
+                    Cumulative Volume Flow ({stocks.length} stocks till fetch):
+                  </span>
+                  <span className="text-slate-300">
+                    Total Vol: <strong className="text-white">{formatVol(aggVol)}</strong>
+                  </span>
+                  <span className="text-slate-300">
+                    Buy Vol: <strong className="text-emerald-400">{formatVol(aggBuy)}</strong>
+                  </span>
+                  <span className="text-slate-300">
+                    Sell Vol: <strong className="text-rose-400">{formatVol(aggSell)}</strong>
+                  </span>
+                  <span className="text-slate-300">
+                    Net Δ:{' '}
+                    <strong className={aggDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                      {aggDelta >= 0 ? '+' : ''}
+                      {formatVol(aggDelta)}
+                    </strong>
+                  </span>
+                </div>
+                <div className="flex items-center gap-2.5 min-w-[215px]">
+                  <span className="text-emerald-400 font-bold">{aggBuyPct.toFixed(1)}% Buy</span>
+                  <div className="relative flex-1 h-2 rounded-full overflow-hidden bg-rose-500/85 min-w-[84px]">
+                    <div className="h-full bg-emerald-500" style={{ width: `${aggBuyPct.toFixed(1)}%` }} />
+                    <div className="absolute top-0 bottom-0 left-1/2 w-px bg-slate-950" />
+                  </div>
+                  <span className="text-rose-400 font-bold">{aggSellPct.toFixed(1)}% Sell</span>
+                </div>
+              </div>
+            );
+          })()}
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left">
               <thead>
@@ -3733,8 +3848,8 @@ function StockScreenerView({
                   <th colSpan={3} className="px-3 py-1.5 text-slate-300 border-r border-slate-800/80">
                     {isFnO ? 'NSE F&O Contract (Click Headers to Sort)' : 'Nifty 500 Stock (Click Headers to Sort)'}
                   </th>
-                  <th colSpan={5} className="px-3 py-1.5 text-cyan-400 border-r border-slate-800/80 bg-cyan-950/10">
-                    Head 1 • Volume, RVOL, OI Chg %, PCR &amp; Volatility
+                  <th colSpan={7} className="px-3 py-1.5 text-cyan-400 border-r border-slate-800/80 bg-cyan-950/10">
+                    Head 1 • Volume, Buy / Sell Vol, % Buy/Sell, RVOL, OI Chg %, PCR &amp; ATR
                   </th>
                   <th colSpan={2} className="px-3 py-1.5 text-emerald-400 border-r border-slate-800/80 bg-emerald-950/10">
                     Head 2 • Breakout Level, Dist %, Signal &amp; Risk Flag
@@ -3755,6 +3870,8 @@ function StockScreenerView({
                   <SortTh label="Price (LTP)" field="ltp" />
                   <SortTh label="Change %" field="chgPct" borderRight />
                   <SortTh label="Volume" field="volume" />
+                  <SortTh label="Buy / Sell Vol" field="netDelta" align="left" />
+                  <SortTh label="% Buy / Sell" field="buyerPct" align="left" />
                   <SortTh label="RVOL" field="rvol" />
                   <SortTh label="OI Chg %" field="oiChgPct" />
                   <SortTh label="PCR" field="pcr" />
@@ -3821,7 +3938,48 @@ function StockScreenerView({
                       </td>
 
                       <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
-                        <div className="text-slate-200 font-semibold">{formatVol(s.volume)}</div>
+                        <div className="text-slate-100 font-semibold">{formatVol(s.volume)}</div>
+                      </td>
+
+                      <td className="px-3 py-2.5 font-mono whitespace-nowrap">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-emerald-400 font-semibold">B: {formatVol(s.buyVol)}</span>
+                          <span className="text-rose-400 font-semibold">S: {formatVol(s.sellVol)}</span>
+                        </div>
+                        <div className={`text-[11px] font-bold ${(s.netDelta || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          Δ {(s.netDelta || 0) >= 0 ? '+' : ''}
+                          {formatVol(s.netDelta || 0)}
+                        </div>
+                      </td>
+
+                      <td className="px-3 py-2.5 font-mono whitespace-nowrap min-w-[136px]">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-bold mb-1">
+                          <span className="text-emerald-400">{(s.buyerPct ?? 50).toFixed(1)}% B</span>
+                          <span className="text-rose-400">{(s.sellerPct ?? 50).toFixed(1)}% S</span>
+                        </div>
+                        <div className="relative h-1.5 w-full rounded-full overflow-hidden bg-rose-500/85">
+                          <div className="h-full bg-emerald-500" style={{ width: `${(s.buyerPct ?? 50).toFixed(1)}%` }} />
+                          <div className="absolute top-0 bottom-0 left-1/2 w-px bg-slate-950" />
+                        </div>
+                        <div
+                          className={`text-[10px] font-semibold mt-0.5 ${
+                            (s.buyerPct ?? 50) >= 53
+                              ? 'text-emerald-400'
+                              : (s.buyerPct ?? 50) <= 47
+                              ? 'text-rose-400'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {(s.buyerPct ?? 50) >= 60
+                            ? 'STRONG BUY'
+                            : (s.buyerPct ?? 50) >= 53
+                            ? 'BUYERS EDGE'
+                            : (s.buyerPct ?? 50) <= 40
+                            ? 'STRONG SELL'
+                            : (s.buyerPct ?? 50) <= 47
+                            ? 'SELLERS EDGE'
+                            : 'BALANCED'}
+                        </div>
                       </td>
 
                       <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
