@@ -1433,9 +1433,11 @@ const SORT_FIELDS = [
 ];
 
 const DEFAULT_GITHUB_DATA_URL =
-  'https://raw.githubusercontent.com/arvinarora-ops/nse-alphadesk/main/market_data.json';
-const GITHUB_PAGES_DATA_URL =
   'https://arvinarora-ops.github.io/nse-alphadesk/market_data.json';
+const GITHUB_PAGES_DATA_URL =
+  'https://cdn.jsdelivr.net/gh/arvinarora-ops/nse-alphadesk@main/market_data.json';
+const RAW_GITHUB_FALLBACK_URL =
+  'https://raw.githubusercontent.com/arvinarora-ops/nse-alphadesk/main/market_data.json';
 const GITHUB_REPO_BLOB_URL =
   'https://github.com/arvinarora-ops/nse-alphadesk/blob/main/market_data.json';
 
@@ -2396,23 +2398,132 @@ export default function App() {
   }, []);
 
   const fetchGitHubMarketFile = useCallback(async () => {
-    const primaryUrl = normalizeGitHubFileUrl(githubFileUrl);
+    const rawPrimary = normalizeGitHubFileUrl(githubFileUrl);
+    const isDefaultFeed =
+      rawPrimary === DEFAULT_GITHUB_DATA_URL ||
+      rawPrimary === GITHUB_PAGES_DATA_URL ||
+      rawPrimary === RAW_GITHUB_FALLBACK_URL;
+
     const candidates = Array.from(
-      new Set([primaryUrl, GITHUB_PAGES_DATA_URL].filter(Boolean))
+      new Set(
+        (isDefaultFeed
+          ? [DEFAULT_GITHUB_DATA_URL, GITHUB_PAGES_DATA_URL, RAW_GITHUB_FALLBACK_URL]
+          : [rawPrimary, DEFAULT_GITHUB_DATA_URL, GITHUB_PAGES_DATA_URL]
+        ).filter(Boolean)
+      )
     );
+
+    const overlayTvLive = async (payload) => {
+      if (!payload || !Array.isArray(payload.stocks) || !payload.stocks.length) return payload;
+      try {
+        const secMap = {
+          Banking: 'NSE:BANKNIFTY',
+          'Financial Services': 'NSE:CNXFINANCE',
+          IT: 'NSE:CNXIT',
+          Pharma: 'NSE:CNXPHARMA',
+          Auto: 'NSE:CNXAUTO',
+          FMCG: 'NSE:CNXFMCG',
+          Metal: 'NSE:CNXMETAL',
+          Energy: 'NSE:CNXENERGY',
+          Infra: 'NSE:CNXINFRA',
+          Realty: 'NSE:CNXREALTY',
+          'PSU Bank': 'NSE:CNXPSUBANK'
+        };
+        const tickers = Array.from(
+          new Set([
+            'NSE:NIFTY',
+            ...Object.values(secMap),
+            ...payload.stocks.map((s) => `NSE:${String(s.symbol || '').replace(/\.NS$/i, '').toUpperCase()}`)
+          ])
+        );
+        const cols = ['close', 'high', 'low', 'change', 'volume', 'RSI', 'EMA20', 'EMA50', 'EMA200', 'relative_volume_10d_calc'];
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 7500);
+        const res = await fetch('https://scanner.tradingview.com/india/scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+          body: JSON.stringify({ symbols: { tickers }, columns: cols }),
+          signal: ctrl.signal,
+          cache: 'no-store'
+        });
+        clearTimeout(timer);
+        if (!res.ok) return payload;
+        const tvJson = await res.json();
+        if (!tvJson || !Array.isArray(tvJson.data) || !tvJson.data.length) return payload;
+        const map = new Map();
+        for (const row of tvJson.data) {
+          if (row && row.s && Array.isArray(row.d)) {
+            const obj = {};
+            cols.forEach((c, i) => { obj[c] = row.d[i]; });
+            map.set(row.s, obj);
+          }
+        }
+        const n50 = map.get('NSE:NIFTY');
+        if (n50 && typeof n50.close === 'number' && payload.nifty50) {
+          payload.nifty50.price = Number(n50.close.toFixed(2));
+          if (typeof n50.change === 'number') payload.nifty50.chg1d = Number(n50.change.toFixed(2));
+        }
+        if (Array.isArray(payload.sectors)) {
+          payload.sectors.forEach((sec) => {
+            const tvSym = secMap[sec.name];
+            const tv = tvSym ? map.get(tvSym) : null;
+            if (tv && typeof tv.close === 'number') {
+              sec.price = Number(tv.close.toFixed(2));
+              if (typeof tv.change === 'number') sec.chg1d = Number(tv.change.toFixed(2));
+            }
+          });
+        }
+        let updated = 0;
+        payload.stocks.forEach((s) => {
+          const clean = String(s.symbol || '').replace(/\.NS$/i, '').toUpperCase();
+          const tv = map.get(`NSE:${clean}`);
+          if (!tv || typeof tv.close !== 'number' || tv.close <= 0) return;
+          s.price = Number(tv.close.toFixed(2));
+          if (typeof tv.change === 'number') s.chg1d = Number(tv.change.toFixed(2));
+          if (typeof tv.volume === 'number' && tv.volume > 0) s.volume = Math.round(tv.volume);
+          if (typeof tv.RSI === 'number') s.rsi = Number(tv.RSI.toFixed(1));
+          if (typeof tv.EMA20 === 'number') s.ema20 = Number(tv.EMA20.toFixed(2));
+          if (typeof tv.EMA50 === 'number') s.ema50 = Number(tv.EMA50.toFixed(2));
+          if (typeof tv.EMA200 === 'number') s.ema200 = Number(tv.EMA200.toFixed(2));
+          if (typeof tv.relative_volume_10d_calc === 'number' && tv.relative_volume_10d_calc > 0) {
+            s.rvol = Number(tv.relative_volume_10d_calc.toFixed(2));
+          }
+          updated++;
+        });
+        if (updated > 0) {
+          const nowIST = new Date().toLocaleString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            day: '2-digit', month: 'short', year: 'numeric',
+            hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true
+          }) + ' IST';
+          const todayIST = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+          payload.meta = {
+            ...(payload.meta || {}),
+            fetchedAt: nowIST,
+            lastTradingDate: todayIST,
+            source: `Live NSE Browser Feed (${updated} stocks via TradingView Live Scan)`
+          };
+        }
+      } catch {
+        // Keep snapshot cleanly
+      }
+      return payload;
+    };
 
     for (const baseUrl of candidates) {
       try {
         const url = appendCacheBuster(baseUrl);
-        const resp = await fetchWithTimeout(url, 12000);
+        const timeoutMs = baseUrl.includes('raw.githubusercontent.com') ? 3500 : 7500;
+        const resp = await fetchWithTimeout(url, timeoutMs);
         if (!resp.ok) continue;
         const payload = await resp.json();
-        const transformed = transformGitHubMarketData(payload);
+        const livePayload = await overlayTvLive(payload);
+        const transformed = transformGitHubMarketData(livePayload);
         if (transformed && transformed.stocks.length > 0) {
           return { transformed, sourceUrl: baseUrl };
         }
       } catch {
-        // Try next GitHub mirror
+        // Try next mirror
       }
     }
     return null;
@@ -2705,12 +2816,23 @@ export default function App() {
   // Automatically re-sync from GitHub whenever user returns to this browser tab / iPad window
   useEffect(() => {
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        syncAllLiveData();
-      }
+      if (document.visibilityState === 'visible') syncAllLiveData();
     };
+    const onPageShow = (e) => {
+      if (e.persisted) syncAllLiveData();
+    };
+    const onFocus = () => syncAllLiveData();
+    const onOnline = () => syncAllLiveData();
     document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
+    };
   }, [syncAllLiveData]);
 
   const enrichedIndices = useMemo(() => {
