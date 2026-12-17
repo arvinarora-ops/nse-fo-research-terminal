@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { NSE_FNO_NIFTY500_EXCLUSIONS, INITIAL_CASH_TOP50_SEED } from './cash_top50_data';
 import {
   Activity,
   TrendingUp,
@@ -1427,6 +1428,8 @@ const SORT_FIELDS = [
   { id: 'netDelta', label: 'Buy / Sell Net Delta' },
   { id: 'buyerPct', label: '% Buyers (Order Flow)' },
   { id: 'rvol', label: 'Relative Volume (RVOL)' },
+  { id: 'perf1m', label: '1M Uptrend % (Cash)' },
+  { id: 'perf3m', label: '3M Uptrend % (Cash)' },
   { id: 'oiChgPct', label: 'Open Interest (OI Chg %)' },
   { id: 'pcr', label: 'Put-Call Ratio (PCR)' },
   { id: 'rsNifty', label: 'RS vs Nifty 50' },
@@ -2141,13 +2144,276 @@ function formatVol(vol) {
   return `${sign}${Math.round(abs).toLocaleString('en-IN')}`;
 }
 
+const TV_CASH_SECTOR_MAP = {
+  Finance: 'Financials / NBFC',
+  'Health Technology': 'Pharma & Healthcare',
+  'Health Services': 'Pharma & Healthcare',
+  'Technology Services': 'IT',
+  'Electronic Technology': 'IT',
+  'Producer Manufacturing': 'Capital Goods / Infra',
+  'Industrial Services': 'Capital Goods / Infra',
+  'Non-Energy Minerals': 'Metals & Mining',
+  'Process Industries': 'Metals & Mining',
+  'Consumer Durables': 'Consumer / FMCG',
+  'Consumer Non-Durables': 'Consumer / FMCG',
+  'Consumer Services': 'Consumer / FMCG',
+  'Retail Trade': 'Consumer / FMCG',
+  'Distribution Services': 'Consumer / FMCG',
+  'Energy Minerals': 'Energy & Power',
+  Utilities: 'Energy & Power',
+  Transportation: 'Capital Goods / Infra',
+  Communications: 'Media & Digital',
+  'Commercial Services': 'Capital Goods / Infra'
+};
+
+function buildCashTop50Stock(raw) {
+  const sym = String(raw.symbol || '').trim().toUpperCase();
+  const ltp = Number(raw.ltp || 0);
+  const prevClose = Number(raw.prevClose || ltp);
+  const dayHigh = Number(raw.dayHigh || ltp);
+  const dayLow = Number(raw.dayLow || ltp);
+  const volume = Math.max(0, Math.round(Number(raw.volume || 0)));
+  const avgVolume = Math.max(1, Math.round(Number(raw.avgVolume || volume || 1)));
+  const rvol = Number(Number(raw.rvol || 1).toFixed(2));
+  const buyVol = Math.round(Number(raw.buyVol ?? volume * 0.5));
+  const sellVol = Math.max(0, Math.round(Number(raw.sellVol ?? Math.max(0, volume - buyVol))));
+  const netDelta = buyVol - sellVol;
+  const buyerPct = Number(Number(raw.buyerPct ?? (volume > 0 ? (buyVol / volume) * 100 : 50)).toFixed(1));
+  const sellerPct = Number((100 - buyerPct).toFixed(1));
+  const rsi = Number(Number(raw.rsi ?? 60).toFixed(1));
+  const adx = Number(Number(raw.adx ?? 26).toFixed(1));
+  const atrPct = Number(Number(raw.atrPct ?? 2.6).toFixed(2));
+  const vwap = Number(Number(raw.vwap || ltp).toFixed(2));
+  const ema9 = Number(Number(raw.ema9 || ltp * 0.99).toFixed(2));
+  const ema21 = Number(Number(raw.ema21 || ltp * 0.975).toFixed(2));
+  const ema36 = Number(Number(raw.ema36 || ltp * 0.95).toFixed(2));
+  const resistance = Number(Number(raw.resistance || ltp * 1.03).toFixed(2));
+  const support = Number(Number(raw.support || ema21).toFixed(2));
+  const invalidation = Number(Number(raw.invalidation || support).toFixed(2));
+  const perf1m = Number(Number(raw.perf1m || 0).toFixed(1));
+  const perf3m = Number(Number(raw.perf3m || 0).toFixed(1));
+  const mcapCr = Math.max(0, Math.round(Number(raw.mcapCr || 0)));
+  const momentumScore = Math.round(Math.max(45, Math.min(99, Number(raw.momentumScore || 72))));
+  const trendGrade = momentumScore >= 85 ? 'A+' : momentumScore >= 72 ? 'A' : momentumScore >= 58 ? 'B' : 'C';
+  const mappedSector = TV_CASH_SECTOR_MAP[raw.sector] || raw.sector || 'Cash / Smallcap';
+  const rsNifty = Number(Math.max(0.8, Math.min(2.9, 1 + perf1m / 24 + perf3m / 75)).toFixed(2));
+  const rsSector = Number(Math.max(0.8, Math.min(2.8, 1 + perf1m / 28)).toFixed(2));
+  const oiBuildup =
+    buyerPct >= 60 ? 'Strong Cash Accumulation' : rvol >= 1.3 ? 'Volume Trend Expansion' : 'Sustained Uptrend';
+
+  return {
+    symbol: sym,
+    name: raw.name || sym,
+    sector: mappedSector,
+    universe: ['CASH50'],
+    isCashOnly: true,
+    capTier: mcapCr >= 5000 ? 'Small-Mid' : mcapCr >= 1500 ? 'Small' : 'Micro',
+    mcapCr,
+    lotSize: 1,
+    fnoBan: false,
+    deliveryPct: Number(Math.min(82, Math.max(42, 46 + Math.max(0, buyerPct - 45) * 0.6)).toFixed(1)),
+    atrPct,
+    ltp,
+    prevClose,
+    dayHigh,
+    dayLow,
+    volume,
+    buyVol,
+    sellVol,
+    netDelta,
+    buyerPct,
+    sellerPct,
+    avgVolume,
+    rvol,
+    liquidityScore: Math.min(96, Math.max(65, Math.round(66 + Math.min(26, Math.log10(Math.max(volume * ltp / 1e7, 1)) * 12)))),
+    oiChgPct: perf1m,
+    pcr: Number(Math.max(0.7, Math.min(1.6, 0.95 + (buyerPct - 50) * 0.015)).toFixed(2)),
+    perf1m,
+    perf3m,
+    oiBuildup,
+    adx,
+    supertrend: ltp >= ema21 ? 'Bullish' : 'Bearish',
+    resistance,
+    support,
+    vwap,
+    ema9,
+    ema21,
+    ema36,
+    rsi,
+    macd: raw.macd || 'Bullish Cross',
+    rsNifty,
+    rsSector,
+    momentumScore,
+    volExpansionPct: Math.round((rvol - 1) * 100),
+    trendGrade,
+    invalidation,
+    falseBreakoutFlags: rsi > 78 ? ['Overbought RSI (>78)'] : rvol < 0.7 ? ['Light Intraday Volume'] : []
+  };
+}
+
+async function fetchLiveCashTop50FromTV(extraExcludedSymbols = []) {
+  const excl = new Set(NSE_FNO_NIFTY500_EXCLUSIONS);
+  extraExcludedSymbols.forEach((sym) => {
+    if (sym) excl.add(String(sym).trim().toUpperCase());
+  });
+
+  const cols = [
+    'name', 'description', 'sector', 'close', 'open', 'high', 'low', 'change',
+    'volume', 'average_volume_30d_calc', 'relative_volume_10d_calc',
+    'RSI', 'ADX', 'ATR', 'VWAP', 'MACD.macd', 'MACD.signal',
+    'EMA5', 'EMA10', 'EMA20', 'EMA30', 'EMA50', 'EMA200',
+    'Perf.1M', 'Perf.3M', 'ChaikinMoneyFlow|15', 'MoneyFlow|15',
+    'market_cap_basic', 'High.1M'
+  ];
+
+  const payload = {
+    markets: ['india'],
+    filter: [
+      { left: 'exchange', operation: 'equal', right: 'NSE' },
+      { left: 'type', operation: 'equal', right: 'stock' },
+      { left: 'close', operation: 'greater', right: 30 },
+      { left: 'close', operation: 'egreater', right: 'EMA20' },
+      { left: 'EMA20', operation: 'egreater', right: 'EMA50' },
+      { left: 'EMA50', operation: 'egreater', right: 'EMA200' },
+      { left: 'RSI', operation: 'in_range', right: [50, 82] },
+      { left: 'volume', operation: 'greater', right: 30000 },
+      { left: 'average_volume_30d_calc', operation: 'greater', right: 40000 },
+      { left: 'Perf.1M', operation: 'greater', right: 1 },
+      { left: 'Perf.3M', operation: 'greater', right: 2 }
+    ],
+    columns: cols,
+    sort: { sortBy: 'Perf.1M', sortOrder: 'desc' },
+    range: [0, 400]
+  };
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 9000);
+  try {
+    const resp = await fetch('https://scanner.tradingview.com/india/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+      cache: 'no-store'
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    const json = await resp.json();
+    if (!json || !Array.isArray(json.data) || !json.data.length) return null;
+
+    const scored = [];
+    for (const row of json.data) {
+      if (!row || !Array.isArray(row.d)) continue;
+      const d = {};
+      cols.forEach((c, i) => { d[c] = row.d[i]; });
+      const sym = String(d.name || '').trim().toUpperCase();
+      if (!sym || excl.has(sym)) continue;
+      const ltp = Number(d.close || 0);
+      if (ltp <= 0) continue;
+
+      const chg = Number(d.change || 0);
+      const prevClose = Number((ltp / (1 + chg / 100)).toFixed(2));
+      const hi = Number(d.high || ltp);
+      const lo = Number(d.low || ltp);
+      const op = Number(d.open || ltp);
+      const vol = Math.max(0, Math.round(Number(d.volume || 0)));
+      const avgVol = Math.max(1, Math.round(Number(d.average_volume_30d_calc || vol || 1)));
+      const rvol = Number(Math.min(9.99, Math.max(0.05, Number(d.relative_volume_10d_calc || (vol / avgVol)))).toFixed(2));
+      const rsi = Number(Number(d.RSI || 58).toFixed(1));
+      const adx = Number(Number(d.ADX || 24).toFixed(1));
+      const atrPct = d.ATR ? Number(((Number(d.ATR) / ltp) * 100).toFixed(2)) : 2.6;
+      const vwap = Number(Number(d.VWAP || (hi + lo + ltp) / 3).toFixed(2));
+      const p1m = Number(Number(d['Perf.1M'] || 0).toFixed(1));
+      const p3m = Number(Number(d['Perf.3M'] || 0).toFixed(1));
+
+      const clv = hi > lo ? (ltp - lo) / (hi - lo) : 0.5;
+      const cmfSig = typeof d['ChaikinMoneyFlow|15'] === 'number' ? Math.max(0, Math.min(1, (d['ChaikinMoneyFlow|15'] + 1) / 2)) : clv;
+      const mfiSig = typeof d['MoneyFlow|15'] === 'number' ? Math.max(0, Math.min(1, d['MoneyFlow|15'] / 100)) : clv;
+      const vwapSig = vwap > 0 ? (ltp >= vwap ? 0.62 : 0.38) : 0.5;
+      const bf = Math.max(0.08, Math.min(0.92, 0.42 * clv + 0.16 * (ltp >= op ? 1 : 0) + 0.16 * cmfSig + 0.14 * mfiSig + 0.12 * vwapSig));
+      const buyVol = Math.round(vol * bf);
+      const sellVol = Math.max(0, vol - buyVol);
+      const buyerPct = vol > 0 ? Number(((buyVol / vol) * 100).toFixed(1)) : 50.0;
+
+      // Continuation Trajectory Score (rewards non-overheated RSI 54-72, strong ADX, 1M+3M momentum, RVOL & buyer flow)
+      const rsiScore = rsi >= 54 && rsi <= 72 ? 18 : rsi >= 50 && rsi < 54 ? 13 : 10;
+      const adxScore = Math.min(18, Math.max(4, (adx - 12) * 0.55));
+      const momScore = Math.min(26, p1m * 0.45 + p3m * 0.22);
+      const volScore = Math.min(18, rvol * 8.5);
+      const flowScore = Math.min(18, Math.max(2, (buyerPct - 35) * 0.42));
+      const contScore = Math.round(Math.max(45, Math.min(98, rsiScore + adxScore + momScore + volScore + flowScore)));
+
+      const ema9 = Number((0.8 * Number(d.EMA10 || ltp) + 0.2 * Number(d.EMA5 || ltp)).toFixed(2));
+      const ema21 = Number((0.9 * Number(d.EMA20 || ltp) + 0.1 * Number(d.EMA30 || ltp)).toFixed(2));
+      const ema36 = Number((0.65 * Number(d.EMA30 || ltp) + 0.35 * Number(d.EMA50 || ltp)).toFixed(2));
+      const resistance = Number(Number(d['High.1M'] || ltp * 1.03).toFixed(2));
+      const support = Number(Number(d.EMA20 || ltp * 0.96).toFixed(2));
+
+      scored.push(
+        buildCashTop50Stock({
+          symbol: sym,
+          name: d.description || sym,
+          sector: d.sector,
+          ltp,
+          prevClose,
+          dayHigh: hi,
+          dayLow: lo,
+          volume: vol,
+          avgVolume: avgVol,
+          rvol,
+          buyVol,
+          sellVol,
+          buyerPct,
+          rsi,
+          adx,
+          atrPct,
+          vwap,
+          ema9,
+          ema21,
+          ema36,
+          macd: Number(d['MACD.macd'] || 0) >= Number(d['MACD.signal'] || 0) ? 'Bullish Cross' : 'Neutral',
+          resistance,
+          support,
+          invalidation: support,
+          perf1m: p1m,
+          perf3m: p3m,
+          mcapCr: Math.round(Number(d.market_cap_basic || 0) / 1e7),
+          momentumScore: contScore
+        })
+      );
+    }
+
+    scored.sort((a, b) => (b.momentumScore - a.momentumScore) || (b.perf1m - a.perf1m));
+    const top50 = scored.slice(0, 50);
+    if (!top50.length) return null;
+
+    const nowIST = new Date().toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit', month: 'short', year: 'numeric',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true
+    }) + ' IST';
+    return { stocks: top50, totalQualified: scored.length, syncedAt: nowIST };
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
 // ============================================================================
 // 3. MAIN DASHBOARD APPLICATION
 // ============================================================================
 
 export default function App() {
-  // Active Page: 'fno' | 'n500' | 'sectors' | 'indices'
+  // Active Page: 'fno' | 'n500' | 'cash50' | 'sectors' | 'indices'
   const [activePage, setActivePage] = useState('fno');
+  const [cashTop50Stocks, setCashTop50Stocks] = useState(() =>
+    INITIAL_CASH_TOP50_SEED.map(buildCashTop50Stock)
+  );
+  const [cashTop50Meta, setCashTop50Meta] = useState({
+    totalQualified: INITIAL_CASH_TOP50_SEED.length,
+    syncedAt: 'Seeded • Syncing live NSE Cash scan...',
+    isLive: false
+  });
 
   // Dynamic IST Clock State (updates every second so date/session status is always current)
   const [marketClock, setMarketClock] = useState(() => getIstMarketClock());
@@ -2610,6 +2876,20 @@ export default function App() {
       label: 'Syncing latest NSE data from GitHub...'
     }));
 
+    // Refresh NSE Cash Top 50 (Ex-F&O, Ex-Nifty 500) live uptrend leaders in parallel (non-blocking)
+    fetchLiveCashTop50FromTV()
+      .then((cashRes) => {
+        if (cashRes && cashRes.stocks.length > 0) {
+          setCashTop50Stocks(cashRes.stocks);
+          setCashTop50Meta({
+            totalQualified: cashRes.totalQualified,
+            syncedAt: cashRes.syncedAt,
+            isLive: true
+          });
+        }
+      })
+      .catch(() => {});
+
     if (Object.keys(uploadedCsvQuotes).length > 0 && dataSourceMode === 'uploaded_csv') {
       applyMarketQuotes(
         uploadedCsvQuotes,
@@ -2938,12 +3218,26 @@ export default function App() {
     [universeStocks, relaxedMode, niftyLiveChgPct]
   );
 
+  const enrichedCashTop50 = useMemo(
+    () => cashTop50Stocks.map((s) => enrichStock(s, relaxedMode, niftyLiveChgPct)),
+    [cashTop50Stocks, relaxedMode, niftyLiveChgPct]
+  );
+
   const pageUniverse = useMemo(() => {
+    if (activePage === 'cash50') {
+      return enrichedCashTop50;
+    }
     if (activePage === 'n500') {
       return enrichedUniverse.filter((s) => s.universe.includes('N500'));
     }
     return enrichedUniverse.filter((s) => s.universe.includes('FNO'));
-  }, [enrichedUniverse, activePage]);
+  }, [enrichedUniverse, enrichedCashTop50, activePage]);
+
+  const availableSectors = useMemo(() => {
+    if (activePage !== 'cash50') return SECTORS;
+    const unique = Array.from(new Set(enrichedCashTop50.map((s) => s.sector).filter(Boolean))).sort();
+    return ['All Sectors', ...unique];
+  }, [activePage, enrichedCashTop50]);
 
   const filteredAndSortedStocks = useMemo(() => {
     return pageUniverse
@@ -3192,6 +3486,7 @@ export default function App() {
                 {[
                   { id: 'fno', label: 'NSE F&O', icon: BarChart3 },
                   { id: 'n500', label: 'Nifty 500', icon: Layers },
+                  { id: 'cash50', label: 'Cash Top 50', icon: TrendingUp },
                   { id: 'sectors', label: 'Sectors & RRG', icon: Compass },
                   { id: 'indices', label: 'Indices (H7)', icon: FileText }
                 ].map((tab) => {
@@ -3199,10 +3494,15 @@ export default function App() {
                   return (
                     <button
                       key={tab.id}
-                      onClick={() => setActivePage(tab.id)}
+                      onClick={() => {
+                        setActivePage(tab.id);
+                        setSelectedSector('All Sectors');
+                      }}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
                         activePage === tab.id
-                          ? 'bg-cyan-500 text-slate-950 font-bold shadow-sm'
+                          ? tab.id === 'cash50'
+                            ? 'bg-emerald-400 text-slate-950 font-bold shadow-sm'
+                            : 'bg-cyan-500 text-slate-950 font-bold shadow-sm'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
@@ -3310,15 +3610,17 @@ export default function App() {
       </header>
 
       {/* ================================================================== */}
-      {/* ACTIVE VIEW: 'fno' | 'n500' | 'sectors' | 'indices'                */}
+      {/* ACTIVE VIEW: 'fno' | 'n500' | 'cash50' | 'sectors' | 'indices'     */}
       {/* ================================================================== */}
       <main className="max-w-[1680px] mx-auto px-3 sm:px-6 py-5 space-y-5">
-        {(activePage === 'fno' || activePage === 'n500') && (
+        {(activePage === 'fno' || activePage === 'n500' || activePage === 'cash50') && (
           <StockScreenerView
             pageMode={activePage}
             stocks={filteredAndSortedStocks}
             totalInUniverse={pageUniverse.length}
             eligibleInUniverse={pageUniverse.filter((s) => s.isEligible).length}
+            availableSectors={availableSectors}
+            cashTop50Meta={cashTop50Meta}
             selectedSector={selectedSector}
             setSelectedSector={setSelectedSector}
             quickFilter={quickFilter}
@@ -3472,6 +3774,8 @@ function StockScreenerView({
   stocks,
   totalInUniverse,
   eligibleInUniverse,
+  availableSectors = SECTORS,
+  cashTop50Meta,
   selectedSector,
   setSelectedSector,
   quickFilter,
@@ -3500,6 +3804,7 @@ function StockScreenerView({
   const [liveLookupMsg, setLiveLookupMsg] = useState('');
 
   const isFnO = pageMode === 'fno';
+  const isCash50 = pageMode === 'cash50';
   const breakoutsCount = stocks.filter(
     (s) => s.breakoutSignal === 'CONFIRMED BREAKOUT' || s.breakoutSignal === 'APPROACHING RESISTANCE'
   ).length;
@@ -3548,6 +3853,24 @@ function StockScreenerView({
 
   return (
     <div className="space-y-4">
+      {isCash50 && (
+        <div className="px-4 py-2.5 rounded-2xl border border-emerald-500/35 bg-emerald-950/20 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold tracking-wide uppercase text-[10px]">
+              NSE Cash Only • Ex-F&amp;O &amp; Ex-Nifty 500
+            </span>
+            <span className="text-slate-200 font-medium">
+              Top 50 Uptrend Continuation Leaders — Close &gt; EMA 20 &gt; EMA 50 &gt; EMA 200 • RSI 50–82 • +1M &amp; +3M Trajectory • Ranked by Continuation Score
+            </span>
+          </div>
+          <span className="font-mono text-[11px] text-emerald-300">
+            {cashTop50Meta?.isLive
+              ? `Live Scan (${cashTop50Meta.totalQualified} qualified → Top 50) • ${cashTop50Meta.syncedAt}`
+              : cashTop50Meta?.syncedAt || 'Live Scan Ready'}
+          </span>
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <button
@@ -3559,10 +3882,12 @@ function StockScreenerView({
           className="text-left p-3.5 rounded-2xl border border-slate-800 bg-slate-900/75 hover:border-slate-700"
         >
           <div className="text-[11px] font-semibold text-slate-400">
-            {isFnO ? 'NSE F&O Universe' : 'Nifty 500 Universe'}
+            {isCash50 ? 'NSE Cash Top 50 (Ex-F&O / Ex-N500)' : isFnO ? 'NSE F&O Universe' : 'Nifty 500 Universe'}
           </div>
           <div className="text-xl font-bold text-white mt-0.5">{totalInUniverse} Stocks</div>
-          <div className="text-[11px] text-cyan-400 mt-0.5">{eligibleInUniverse} Eligible with Trade Levels</div>
+          <div className="text-[11px] text-cyan-400 mt-0.5">
+            {eligibleInUniverse} Eligible {isCash50 ? '• Uptrend Leaders' : 'with Trade Levels'}
+          </div>
         </button>
 
         <button
@@ -3656,7 +3981,7 @@ function StockScreenerView({
             onChange={(e) => setSelectedSector(e.target.value)}
             className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
           >
-            {SECTORS.map((sec) => (
+            {availableSectors.map((sec) => (
               <option key={sec} value={sec}>
                 {sec}
               </option>
@@ -3846,10 +4171,16 @@ function StockScreenerView({
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/90 text-[10px] font-bold uppercase tracking-widest">
                   <th colSpan={3} className="px-3 py-1.5 text-slate-300 border-r border-slate-800/80">
-                    {isFnO ? 'NSE F&O Contract (Click Headers to Sort)' : 'Nifty 500 Stock (Click Headers to Sort)'}
+                    {isCash50
+                      ? 'NSE Cash Top 50 • Ex-F&O & Ex-Nifty 500 (Click Headers to Sort)'
+                      : isFnO
+                      ? 'NSE F&O Contract (Click Headers to Sort)'
+                      : 'Nifty 500 Stock (Click Headers to Sort)'}
                   </th>
                   <th colSpan={7} className="px-3 py-1.5 text-cyan-400 border-r border-slate-800/80 bg-cyan-950/10">
-                    Head 1 • Volume, Buy / Sell Vol, % Buy/Sell, RVOL, OI Chg %, PCR &amp; ATR
+                    {isCash50
+                      ? 'Head 1 • Volume, Buy / Sell Vol, % Buy/Sell, RVOL, 1M %, 3M % & ATR'
+                      : 'Head 1 • Volume, Buy / Sell Vol, % Buy/Sell, RVOL, OI Chg %, PCR & ATR'}
                   </th>
                   <th colSpan={2} className="px-3 py-1.5 text-emerald-400 border-r border-slate-800/80 bg-emerald-950/10">
                     Head 2 • Breakout Level, Dist %, Signal &amp; Risk Flag
@@ -3873,8 +4204,17 @@ function StockScreenerView({
                   <SortTh label="Buy / Sell Vol" field="netDelta" align="left" />
                   <SortTh label="% Buy / Sell" field="buyerPct" align="left" />
                   <SortTh label="RVOL" field="rvol" />
-                  <SortTh label="OI Chg %" field="oiChgPct" />
-                  <SortTh label="PCR" field="pcr" />
+                  {isCash50 ? (
+                    <>
+                      <SortTh label="1M %" field="perf1m" />
+                      <SortTh label="3M %" field="perf3m" />
+                    </>
+                  ) : (
+                    <>
+                      <SortTh label="OI Chg %" field="oiChgPct" />
+                      <SortTh label="PCR" field="pcr" />
+                    </>
+                  )}
                   <SortTh label="ATR %" field="atrPct" borderRight />
                   <SortTh label="Res / Dist%" field="distToBreakoutPct" />
                   <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400 border-r border-slate-800/80">
@@ -3913,8 +4253,16 @@ function StockScreenerView({
                       <td className="px-3 py-2.5 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <span className="font-bold text-white text-sm">{s.symbol}</span>
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300">
-                            {isFnO ? `Lot ${s.lotSize}` : `${s.capTier} • Del ${s.deliveryPct}%`}
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                              isCash50 ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-slate-800 text-slate-300'
+                            }`}
+                          >
+                            {isCash50
+                              ? `CASH${s.mcapCr ? ` • ₹${s.mcapCr.toLocaleString('en-IN')}Cr` : ''}`
+                              : isFnO
+                              ? `Lot ${s.lotSize}`
+                              : `${s.capTier} • Del ${s.deliveryPct}%`}
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-400">{s.sector}</div>
@@ -3988,18 +4336,37 @@ function StockScreenerView({
                         </div>
                       </td>
 
-                      <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
-                        <div className={`font-semibold ${s.oiChgPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {s.oiChgPct >= 0 ? '+' : ''}
-                          {s.oiChgPct.toFixed(1)}%
-                        </div>
-                      </td>
+                      {isCash50 ? (
+                        <>
+                          <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
+                            <div className={`font-semibold ${(s.perf1m || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {(s.perf1m || 0) >= 0 ? '+' : ''}
+                              {(s.perf1m || 0).toFixed(1)}%
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
+                            <div className={`font-semibold ${(s.perf3m || 0) >= 0 ? 'text-cyan-300' : 'text-rose-400'}`}>
+                              {(s.perf3m || 0) >= 0 ? '+' : ''}
+                              {(s.perf3m || 0).toFixed(1)}%
+                            </div>
+                          </td>
+                        </>
+                      ) : (
+                        <>
+                          <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
+                            <div className={`font-semibold ${s.oiChgPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {s.oiChgPct >= 0 ? '+' : ''}
+                              {s.oiChgPct.toFixed(1)}%
+                            </div>
+                          </td>
 
-                      <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
-                        <div className={`font-semibold ${s.pcr >= 1.0 ? 'text-cyan-300' : 'text-amber-300'}`}>
-                          {s.pcr.toFixed(2)}
-                        </div>
-                      </td>
+                          <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
+                            <div className={`font-semibold ${s.pcr >= 1.0 ? 'text-cyan-300' : 'text-amber-300'}`}>
+                              {s.pcr.toFixed(2)}
+                            </div>
+                          </td>
+                        </>
+                      )}
 
                       <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap border-r border-slate-800/80">
                         <div className="text-amber-300">{s.atrPct.toFixed(1)}%</div>
